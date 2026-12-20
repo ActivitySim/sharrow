@@ -57,6 +57,19 @@ def split_omx(source_file, dest_directory, global_lookups=False, n_chunks=None):
             ]
         else:
             chunk_names = [f"{name}.omx" for name in matrix_names]
+            # On case-insensitive filesystems (the macOS and Windows defaults),
+            # names such as "Dist" and "DIST" map to one physical file, and
+            # truncating it for the second matrix would silently lose the
+            # first. Reject such names before writing any output.
+            seen_names = {}
+            for name in matrix_names:
+                other = seen_names.setdefault(name.casefold(), name)
+                if other != name:
+                    raise ValueError(
+                        f"matrices {other!r} and {name!r} differ only by case, so "
+                        "their output files would collide on case-insensitive "
+                        "filesystems; rename one or pass n_chunks"
+                    )
 
         output_paths = []
         initialized_outputs = set()

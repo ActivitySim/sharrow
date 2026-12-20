@@ -140,6 +140,32 @@ def test_split_omx_replaces_existing_matrix_outputs(omx_file, tmp_path):
             assert list(handle["lookup"]) == []
 
 
+def test_split_omx_rejects_names_differing_only_by_case(tmp_path):
+    """Case-colliding matrix names must not silently overwrite each other.
+
+    On case-insensitive filesystems "Dist.omx" and "DIST.omx" are one file, so
+    the per-matrix split refuses such names before writing anything. Chunked
+    output names do not depend on matrix names, so both matrices are kept.
+    """
+    source_path = tmp_path / "skims.omx"
+    lower = np.arange(9, dtype=np.float32).reshape(3, 3)
+    upper = lower + 100
+    with openmatrix.open_file(source_path, "w") as handle:
+        handle.create_matrix("Dist", obj=lower)
+        handle.create_matrix("DIST", obj=upper)
+
+    destination = tmp_path / "per-matrix"
+    with pytest.raises(ValueError, match="'DIST' and 'Dist' differ only by case"):
+        split_omx(source_path, destination)
+    assert list(destination.iterdir()) == []
+
+    chunked = tmp_path / "chunked"
+    split_omx(source_path, chunked, n_chunks=1)
+    with h5py.File(chunked / "skims-chunk0.omx") as handle:
+        np.testing.assert_array_equal(handle["data/Dist"], lower)
+        np.testing.assert_array_equal(handle["data/DIST"], upper)
+
+
 def test_omx_to_zarr(omx_file, tmp_path):
     """OMX conversion reads HDF5 matrices into the expected Zarr dimensions."""
     source_path, matrices = omx_file
