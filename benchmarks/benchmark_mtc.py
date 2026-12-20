@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib
+import importlib.metadata
 import importlib.util
 import inspect
 import json
@@ -41,6 +42,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tarfile
 import time
 import traceback
 import types
@@ -48,7 +50,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 DATA_URL = (
@@ -63,18 +65,15 @@ GITHUB_API = "https://api.github.com"
 RESULT_PREFIX = "SHARROW_MTC_BENCHMARK_RESULT="
 GIB = 1024**3
 
-# Install identical runtime dependencies in both benchmark environments. The
-# source package itself is installed without dependencies because release
-# 2.16.2 made optional HDF5 plugins mandatory in its metadata even though the
-# gzip-compressed MTC OMX file does not use them. Lightweight import stubs in
-# the worker preserve that release's code path without requiring binary plugins
-# that are unavailable on some Windows architectures.
+# Both stacks use the same common pins. OpenMatrix follows the Sharrow
+# snapshot because 0.4 changed the file handle API from PyTables to h5py.
 BENCHMARK_DEPENDENCIES = (
     "numpy==2.2.6",
     "pandas==2.3.3",
     "pyarrow==23.0.1",
     "h5py==3.16.0",
-    "openmatrix==0.4.0",
+    "blosc2==4.14.1",
+    "hdf5plugin==7.1.0; platform_system != 'Windows' or platform_machine != 'ARM64'",
     "xarray==2025.6.1",
     "numba==0.65.0",
     "numexpr==2.14.1",
@@ -215,7 +214,11 @@ def _source_archive_url(owner: str, repository: str, revision: str) -> str:
 
 
 def _release_source(selector: str) -> SourceSpec:
-    """Resolve the latest release, or an explicitly requested Sharrow tag."""
+    """Resolve the latest release, a tag, or an exact baseline snapshot."""
+    if "@" in selector or re.fullmatch(r"[0-9a-fA-F]{40}", selector):
+        if "@" not in selector:
+            selector = f"ActivitySim/sharrow@{selector}"
+        return replace(_development_source(selector), kind="release")
     owner, repository = "ActivitySim", "sharrow"
     if selector == "latest":
         payload = _github_json(f"/repos/{owner}/{repository}/releases/latest")
@@ -447,6 +450,7 @@ def _isolated_environment() -> dict[str, str]:
     environment = os.environ.copy()
     environment.pop("PYTHONPATH", None)
     environment.pop("PYTHONHOME", None)
+    environment.pop("GITHUB_TOKEN", None)
     environment["PYTHONNOUSERSITE"] = "1"
     return environment
 
@@ -457,7 +461,24 @@ def _source_archive(source: SourceSpec, cache_dir: Path) -> Path:
     return _download(source.archive_url, archive)
 
 
-def _probe_environment(python: Path, cache_dir: Path) -> dict:
+def _openmatrix_pin(archive: Path) -> str:
+    """Select the tested OpenMatrix API from the snapshot, independent of role."""
+    # 2.16.2 declares OpenMatrix in the dev group. PR #92 moves the newer
+    # API to runtime dependencies. Read only the root project in the tarball.
+    with tarfile.open(archive, "r:gz") as source:
+        project = next(
+            item for item in source if re.fullmatch(r"[^/]+/pyproject.toml", item.name)
+        )
+        metadata = source.extractfile(project).read().decode()
+    for version in ("0.4.0", "0.3.5.0"):
+        if re.search(
+            rf"""["']openmatrix\s*>=\s*{re.escape(version)}["']""", metadata, re.I
+        ):
+            return version
+    raise ValueError(f"Unrecognized OpenMatrix requirement in {archive.name}")
+
+
+def _probe_environment(python: Path, cache_dir: Path, pin: str) -> dict:
     """Import the installed Sharrow build and report supported load modes."""
     command = [str(python), str(Path(__file__).resolve()), "--worker", "--probe"]
     completed = subprocess.run(
@@ -470,7 +491,10 @@ def _probe_environment(python: Path, cache_dir: Path) -> dict:
     )
     for line in reversed(completed.stdout.splitlines()):
         if line.startswith(RESULT_PREFIX):
-            return json.loads(line[len(RESULT_PREFIX) :])
+            probe = json.loads(line[len(RESULT_PREFIX) :])
+            if probe["openmatrix_version"] != pin:
+                raise RuntimeError(f"Expected OpenMatrix {pin} in {python}")
+            return probe
     raise RuntimeError(
         "installed Sharrow environment could not be probed:\n"
         f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
@@ -484,13 +508,17 @@ def _ensure_environment(
     rebuild: bool,
 ) -> tuple[Path, dict]:
     """Build or reuse a uv environment for one exact Sharrow source snapshot."""
-    environment = cache_dir / "environments" / source.cache_key
+    archive = _source_archive(source, cache_dir)
+    pin = _openmatrix_pin(archive)
+    dependencies = [*BENCHMARK_DEPENDENCIES, f"openmatrix=={pin}"]
+    print(f"{source.label} uses OpenMatrix {pin}")
+    environment = cache_dir / "environments" / f"{source.cache_key}-omx{pin}"
     interpreter = _environment_python(environment)
     marker = environment / ".sharrow-benchmark-environment.json"
     expected = {
         "source": asdict(source),
         "python_request": python_request,
-        "dependencies": list(BENCHMARK_DEPENDENCIES),
+        "dependencies": dependencies,
     }
     if not rebuild and interpreter.is_file() and marker.is_file():
         try:
@@ -499,12 +527,11 @@ def _ensure_environment(
             cached_metadata = None
         if cached_metadata == expected:
             print(f"Using cached environment: {environment}")
-            return interpreter, _probe_environment(interpreter, cache_dir)
+            return interpreter, _probe_environment(interpreter, cache_dir, pin)
 
     if environment.exists():
         shutil.rmtree(environment)
     environment.parent.mkdir(parents=True, exist_ok=True)
-    archive = _source_archive(source, cache_dir)
     uv = shutil.which("uv")
     if uv is None:
         raise RuntimeError("uv is required and was not found on PATH")
@@ -519,7 +546,7 @@ def _ensure_environment(
             "install",
             "--python",
             str(interpreter),
-            *BENCHMARK_DEPENDENCIES,
+            *dependencies,
         ],
         cwd=cache_dir,
     )
@@ -539,20 +566,9 @@ def _ensure_environment(
         cwd=cache_dir,
         env=install_environment,
     )
-    probe = _probe_environment(interpreter, cache_dir)
+    probe = _probe_environment(interpreter, cache_dir, pin)
     marker.write_text(json.dumps(expected, indent=2, sort_keys=True) + "\n")
     return interpreter, probe
-
-
-def _install_optional_filter_stubs() -> None:
-    """Allow gzip-only release benchmarks without unavailable binary plugins."""
-    for name in ("blosc2", "hdf5plugin"):
-        try:
-            importlib.import_module(name)
-        except (ImportError, OSError):
-            module = types.ModuleType(name)
-            module.__doc__ = "Unavailable optional filter stub for the MTC benchmark."
-            sys.modules[name] = module
 
 
 def _rss_high_water_bytes() -> int:
@@ -566,49 +582,33 @@ def _rss_high_water_bytes() -> int:
 
 
 def _dataset_fingerprint(dataset) -> str:
-    """Hash array metadata and edge values without copying full skim arrays."""
+    """Hash every matrix after timing, with bounded copies for strided arrays."""
     digest = hashlib.sha256()
     for name in sorted(dataset.data_vars):
         array = dataset[name].data
         digest.update(name.encode())
         digest.update(repr((array.shape, str(array.dtype))).encode())
-        if array.size:
-            first = array[(0,) * array.ndim]
-            last = array[tuple(size - 1 for size in array.shape)]
-            digest.update(repr((first, last)).encode())
+        if array.flags.c_contiguous:
+            digest.update(memoryview(array).cast("B"))
+        else:
+            for row in array:
+                digest.update(row.tobytes())
     return digest.hexdigest()
-
-
-class _H5pyOmxCompatibilityHandle:
-    """Present the legacy OMX shape/root protocol over an h5py file.
-
-    The MTC file predates the optional root ``SHAPE`` attribute expected by
-    release 2.16.2's direct h5py-handle path. This adapter exposes the same
-    small protocol as ``openmatrix.File`` while leaving all matrix reads on the
-    h5py fast path. Current Sharrow uses the OpenMatrix handle directly.
-    """
-
-    def __init__(self, handle, filename: str):
-        self.filename = filename
-        self.root = handle["/"]
-        first_matrix = next(iter(handle["/data"].values()))
-        self._shape = tuple(int(size) for size in first_matrix.shape)
-
-    def shape(self) -> tuple[int, ...]:
-        """Return the common OMX matrix shape."""
-        return self._shape
 
 
 def _worker_probe() -> int:
     """Emit installed-version and API-capability metadata for the controller."""
-    _install_optional_filter_stubs()
     import sharrow as sh
 
     parameters = inspect.signature(sh.dataset.from_omx_3d).parameters
     payload = {
         "status": "ok",
         "sharrow_file": str(Path(sh.__file__).resolve()),
+        "openmatrix_version": importlib.metadata.version("openmatrix"),
         "sharrow_version": getattr(sh, "__version__", "unknown"),
+        "installed_packages": {
+            dist.name: dist.version for dist in importlib.metadata.distributions()
+        },
         "supports_eager": "load" in parameters,
         "supports_shared_reload": hasattr(sh.dataset, "reload_from_omx_3d"),
         "python_version": platform.python_version(),
@@ -624,7 +624,6 @@ def _worker(args: argparse.Namespace) -> int:
 
     import openmatrix
 
-    _install_optional_filter_stubs()
     import sharrow as sh
 
     process = psutil.Process()
@@ -636,6 +635,7 @@ def _worker(args: argparse.Namespace) -> int:
         "strategy": args.strategy,
         "omx": omx_path,
         "sharrow_file": str(Path(sh.__file__).resolve()),
+        "openmatrix_version": importlib.metadata.version("openmatrix"),
         "sharrow_version": getattr(sh, "__version__", "unknown"),
         "python_version": platform.python_version(),
         "baseline_rss_bytes": process.memory_info().rss,
@@ -649,32 +649,17 @@ def _worker(args: argparse.Namespace) -> int:
         }
         if args.strategy == "shared-reload":
             with openmatrix.open_file(omx_path, "r") as handle:
-                source = (
-                    handle
-                    if "load" in inspect.signature(sh.dataset.from_omx_3d).parameters
-                    else _H5pyOmxCompatibilityHandle(handle, omx_path)
-                )
-                template = sh.dataset.from_omx_3d(source, **kwargs)
+                template = sh.dataset.from_omx_3d(handle, **kwargs)
             shared_key = f"sharrow-mtc-benchmark-{os.getpid()}-{time.time_ns()}"
             dataset = template.shm.to_shared_memory(shared_key, mode="r+", load=False)
             sh.dataset.reload_from_omx_3d(dataset, [omx_path])
         elif args.strategy == "eager":
             kwargs["load"] = "eager"
             with openmatrix.open_file(omx_path, "r") as handle:
-                source = (
-                    handle
-                    if "load" in inspect.signature(sh.dataset.from_omx_3d).parameters
-                    else _H5pyOmxCompatibilityHandle(handle, omx_path)
-                )
-                dataset = sh.dataset.from_omx_3d(source, **kwargs)
+                dataset = sh.dataset.from_omx_3d(handle, **kwargs)
         else:
             with openmatrix.open_file(omx_path, "r") as handle:
-                source = (
-                    handle
-                    if "load" in inspect.signature(sh.dataset.from_omx_3d).parameters
-                    else _H5pyOmxCompatibilityHandle(handle, omx_path)
-                )
-                dataset = sh.dataset.from_omx_3d(source, **kwargs)
+                dataset = sh.dataset.from_omx_3d(handle, **kwargs)
                 dataset.load()
         result.update(
             {
@@ -993,6 +978,8 @@ def _controller(args: argparse.Namespace) -> int:
     )
     print(f"Release environment:    {release_probe['sharrow_file']}")
     print(f"Development environment: {development_probe['sharrow_file']}")
+    if release_probe["python_version"] != development_probe["python_version"]:
+        raise RuntimeError("The benchmark environments require the same Python version")
     if args.prepare_only:
         print("Preparation complete; benchmark trials were not requested.")
         return 0
@@ -1059,6 +1046,7 @@ def _controller(args: argparse.Namespace) -> int:
             "release": release_probe,
             "development": development_probe,
         },
+        "fingerprint_method": "SHA256 of all matrix names, shapes, dtypes and values",
         "fingerprints_match": fingerprints_match,
         "results": results,
         "summaries": summaries,
@@ -1089,6 +1077,11 @@ def _controller(args: argparse.Namespace) -> int:
     if failures:
         print(f"Benchmark completed with {len(failures)} failed trial(s).")
         return 1
+    if "shared-reload" in args.strategies and not any(
+        c["strategy"] == "shared-reload" for c in comparisons
+    ):
+        print("Both snapshots must support shared-memory reloads.")
+        return 1
     if not fingerprints_match:
         print("Benchmark outputs did not have matching fingerprints.")
         return 2
@@ -1109,7 +1102,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--release",
         default="latest",
-        help="ActivitySim/Sharrow release tag, or 'latest' (default: latest)",
+        help="baseline tag, OWNER/REPO@SHA, or 'latest' (default: latest)",
     )
     parser.add_argument(
         "--cache-dir",

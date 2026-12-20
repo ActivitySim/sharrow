@@ -39,10 +39,34 @@ The default run executes one warmup and three measured repetitions of lazy,
 eager (when available), and ActivitySim-style shared-memory reloads. Every trial
 runs in a fresh process. Peak memory is sampled across the complete process
 tree, so it includes the final dataset, temporary allocations, and child
-workers. Both Sharrow builds use the same pinned Python and dependency versions
-so the comparison isolates their code changes and remains repeatable across
-machines. Results and exact source commits are written to
-`mtc-sharrow-benchmark.json` by default.
+workers. The timer includes construction of the shared-memory template,
+allocation and reload for the shared strategy. A SHA-256 hash of the matrix
+names, shapes, dtypes and all values is calculated after timing. The JSON
+report records both commits, installed package versions and every trial.
+
+### Comparing Windows performance
+
+The Windows MTC OMX benchmark workflow runs three separate Windows VMs.
+Each VM runs both stacks on the same file, rotating their order between
+repetitions. The workflow measures shared-memory reloads only because the
+older lazy loader can exceed the runner's memory. To reproduce one pair of
+trial series locally, substitute the candidate commit for SHA.
+
+```shell
+uv run benchmarks/benchmark_mtc.py --release v2.16.2 --development driftlesslabs/sharrow@SHA --strategies shared --warmups 2 --repetitions 7
+```
+
+Sharrow 2.16.2 uses OpenMatrix 0.3.5.0 (PyTables). PR #92 uses OpenMatrix
+0.4.0 (h5py). Each snapshot's OpenMatrix requirement determines its exact
+pin in either role. Both use native file handles. This measures the combined
+effect of upgrading Sharrow and OpenMatrix. Common direct dependencies and
+Python are held fixed. The two stacks can have different transitive dependencies.
+
+For a future comparison, set the workflow baseline or `--release` to
+`driftlesslabs/sharrow@62206b391c50f390180ef4b291887d5a2dbb7b09` to use
+the PR #92 implementation with OpenMatrix 0.4.0. A release tag for the
+same implementation works too. New OpenMatrix requirements need an explicit
+pin in the benchmark before they can be measured.
 
 Useful options include:
 
