@@ -295,3 +295,13 @@ def test_split_omx_rejects_lookup_collisions(tmp_path, matrix, lookups, chunks):
     with pytest.raises(ValueError, match="lookup.*collide"):
         split_omx(source, destination, n_chunks=chunks)
     assert list(destination.iterdir()) == []
+
+
+def test_omx_to_zarr_accepts_empty_directory(omx_file, tmp_path):
+    """A pre-created directory is a valid destination for a new store."""
+    source, matrices = omx_file
+    destination = tmp_path / "empty.zarr"
+    destination.mkdir()
+    omx_to_zarr(source, destination, time_periods=["AM", "PM"])
+    with xr.open_zarr(destination) as result:
+        np.testing.assert_array_equal(result.DIST, matrices["DIST"])

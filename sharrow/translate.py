@@ -1,5 +1,6 @@
 import logging
 import os
+from pathlib import Path
 
 from .dataset import from_omx_3d
 
@@ -45,8 +46,12 @@ def omx_to_zarr(
     # Appending into an existing array keeps that array's dtype, so a float32
     # store from an earlier run would silently truncate float64 values. Raise
     # instead of writing when an existing variable's stored dtype differs.
-    if isinstance(zarr_directory, (str, os.PathLike)) and os.path.exists(
-        zarr_directory
+    # An empty destination has no group yet. Still validate nonempty
+    # directories so malformed stores cannot bypass the append checks.
+    if (
+        isinstance(zarr_directory, (str, os.PathLike))
+        and os.path.isdir(zarr_directory)
+        and any(Path(zarr_directory).iterdir())
     ):
         import numpy as np
         import zarr
