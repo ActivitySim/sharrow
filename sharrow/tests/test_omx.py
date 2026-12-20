@@ -246,3 +246,31 @@ def test_omx_to_zarr_rejects_existing_dtype_mismatch(tmp_path):
     with xr.open_zarr(destination) as result:
         assert result.DIST.dtype == np.float32
         assert result.TIME.dtype == np.float32
+
+
+@pytest.mark.parametrize("coordinate", ["otaz", "time_period"])
+def test_omx_to_zarr_rejects_reordered_coordinates(omx_file, tmp_path, coordinate):
+    """Appending matrices must not relabel data already in the store."""
+    source, matrices = omx_file
+    destination = tmp_path / "skims.zarr"
+    periods = ["AM", "PM"]
+    omx_to_zarr(source, destination, time_periods=periods)
+    incoming = tmp_path / "new.omx"
+    zones = [101, 102, 103]
+    with openmatrix.open_file(incoming, "w") as handle:
+        handle.create_matrix("NEW__AM", obj=matrices["DIST"])
+        handle.create_mapping("taz", zones[::-1] if coordinate == "otaz" else zones)
+
+    with pytest.raises(ValueError, match=f"coordinate '{coordinate}'"):
+        omx_to_zarr(
+            incoming,
+            destination,
+            time_periods=periods[::-1] if coordinate == "time_period" else periods,
+        )
+    with xr.open_zarr(destination) as result:
+        assert "NEW" not in result
+        np.testing.assert_array_equal(result.otaz, zones)
+        np.testing.assert_array_equal(result.time_period, periods)
+        np.testing.assert_array_equal(
+            result.TIME.sel(time_period="AM"), matrices["TIME__AM"]
+        )

@@ -48,6 +48,7 @@ def omx_to_zarr(
     if isinstance(zarr_directory, (str, os.PathLike)) and os.path.exists(
         zarr_directory
     ):
+        import numpy as np
         import zarr
 
         existing = zarr.open_group(zarr_directory, mode="r")
@@ -58,6 +59,15 @@ def omx_to_zarr(
                     f"with dtype {existing[name].dtype}, but the converted data "
                     f"has dtype {variable.dtype}; write to a new directory or "
                     "remove the existing store"
+                )
+
+        # A coordinate rewrite would also relabel variables omitted from
+        # this conversion. Check values in storage order before any writes.
+        for name, coord in dataset.coords.items():
+            if name in existing and not np.array_equal(existing[name][:], coord.values):
+                raise ValueError(
+                    f"coordinate {name!r} differs from the existing Zarr store "
+                    "in values or order; write to a new directory"
                 )
 
     logger.info(f"writing to {zarr_directory}")
