@@ -987,6 +987,111 @@ sh.shared_memory.delete_shared_memory_files(key)
     assert not (tmp_path / "mapped.dat.meta.pkl").exists()
 
 
+@pytest.mark.parametrize("backing", ["memmap", "shared"])
+def test_failed_dask_load_waits_for_writes_before_cleanup(tmp_path, backing):
+    """A failed shared-memory load must not unmap a buffer still being written.
+
+    Dask's threaded scheduler re-raises on the first failure while other store
+    tasks can still be copying into the shared buffer. If cleanup unmaps the
+    buffer first, that copy crashes the interpreter, so the scenario runs in a
+    subprocess. One task raises while another is mid-write; the writer records
+    whether failure cleanup had already begun when it was allowed to write.
+    """
+    import subprocess
+    import sys
+
+    key = (
+        f"memmap:{tmp_path / 'mapped.dat'}"
+        if backing == "memmap"
+        else "failed-load-" + secrets.token_hex(5)
+    )
+    code = """
+import sys
+import threading
+
+import dask
+import dask.array as da
+import numpy as np
+import xarray as xr
+
+import sharrow as sh
+import sharrow.shared_memory as shm_module
+
+shape = (500, 500)
+writer_started = threading.Event()
+cleanup_started = threading.Event()
+cleanup_before_write = []
+
+# Mark the moment failure cleanup begins to release or unmap the buffer.
+original_close = shm_module._close_memmap_objects
+original_release = shm_module.release_shared_memory
+
+
+def close_spy(*args, **kwargs):
+    cleanup_started.set()
+    return original_close(*args, **kwargs)
+
+
+def release_spy(*args, **kwargs):
+    cleanup_started.set()
+    return original_release(*args, **kwargs)
+
+
+shm_module._close_memmap_objects = close_spy
+shm_module.release_shared_memory = release_spy
+
+
+class SlowChunk:
+    # Converting this chunk happens inside dask's store task, so the delay
+    # holds a write into the shared buffer open while the other task fails.
+    shape = shape
+    ndim = 2
+    dtype = np.dtype(float)
+    size = shape[0] * shape[1]
+    nbytes = size * 8
+
+    def __array__(self, dtype=None, copy=None):
+        writer_started.set()
+        # Without the fix, cleanup starts while this write is pending. With
+        # it, cleanup waits for this write, so the wait simply times out.
+        cleanup_before_write.append(cleanup_started.wait(2))
+        return np.ones(shape)
+
+
+def slow():
+    return SlowChunk()
+
+
+def fail():
+    writer_started.wait(10)
+    raise RuntimeError("injected load failure")
+
+
+ds = xr.Dataset(
+    {
+        "a": (("x", "y"), da.from_delayed(dask.delayed(slow)(), shape, float)),
+        "b": (("x", "y"), da.from_delayed(dask.delayed(fail)(), shape, float)),
+    }
+)
+try:
+    ds.shm.to_shared_memory(sys.argv[1], mode="r+")
+except RuntimeError as error:
+    assert "injected load failure" in str(error), error
+else:
+    raise AssertionError("the failed load did not raise")
+assert cleanup_before_write == [False], cleanup_before_write
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code, key],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    if backing == "memmap":
+        assert not (tmp_path / "mapped.dat").exists()
+
+
 @pytest.mark.parametrize("mode", ["r", "a", "w", "memory"])
 def test_reload_preserves_caller_handle(tmp_path, mode):
     """Serial reload uses the live handle even when no backing file exists."""

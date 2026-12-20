@@ -1,4 +1,5 @@
 import atexit
+import concurrent.futures
 import contextlib
 import hashlib
 import logging
@@ -534,6 +535,16 @@ class SharedMemDatasetAccessor:
             for task, task_name in zip(tasks, task_names):
                 logger.info(f"running load task: {task_name}")
                 dask.compute(task, scheduler=dask_scheduler)
+        elif dask_scheduler == "threads":
+            # Dask's threaded scheduler re-raises on the first failed task while
+            # other store tasks may still be writing into the shared buffer.
+            # A private pool lets us wait for those writes to stop before the
+            # caller's failure cleanup unmaps the buffer.
+            pool = concurrent.futures.ThreadPoolExecutor()
+            try:
+                dask.compute(tasks, scheduler=dask_scheduler, pool=pool)
+            finally:
+                pool.shutdown(wait=True, cancel_futures=True)
         else:
             dask.compute(tasks, scheduler=dask_scheduler)
         logger.info(f"completed tasks in {time.time() - t:.3f} seconds")
