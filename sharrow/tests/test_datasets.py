@@ -843,6 +843,82 @@ def test_reload_from_omx_3d_shared_parallel():
             sh.dataset.reload_from_omx_3d(blank, [first, second], workers=0)
 
 
+def _write_split_omx(directory):
+    """Write two OMX files with disjoint matrices and return their paths.
+
+    Duplicate matrix names resolve to the last file, so identical files would
+    leave only one active source and reload serially. Disjoint contents give
+    each file work, which makes ``workers=2`` take the parallel path.
+    """
+    matrices = _random_matrices()
+    first, second = directory / "one.omx", directory / "two.omx"
+    _write_compressed_omx(
+        first, {name: data for name, data in matrices.items() if name != "TIME__PM"}
+    )
+    _write_compressed_omx(second, {"TIME__PM": matrices["TIME__PM"]})
+    return [first, second]
+
+
+@pytest.mark.parametrize("mode", ["r", "c"])
+def test_parallel_reload_rejects_read_only_memmap(monkeypatch, tmp_path, mode):
+    """Process reloads must not write through a read-only or private mapping.
+
+    Worker processes reattach with mode "r+", so without this check they
+    would overwrite the backing file of a memmap the caller opened with "r"
+    or "c". The check runs before any worker starts, so forcing the process
+    backend keeps the test meaningful on Windows, which normally uses threads.
+    """
+    paths = _write_split_omx(tmp_path)
+    backing = tmp_path / "skims-memory.dat"
+    mapped = sh.dataset.from_omx_3d(
+        paths,
+        time_periods=["AM", "PM"],
+        load="memmap",
+        memory_path=backing,
+        workers=1,
+    )
+    key = mapped.shm.shared_memory_key
+    expected = mapped["DIST"].values.copy()
+    mapped["DIST"].data[...] = 0
+    monkeypatch.setattr(sh.dataset, "_omx_uses_processes", lambda: True)
+    opened = xr.Dataset.shm.from_shared_memory(key, mode=mode)
+    try:
+        with pytest.raises(ValueError, match=f"opened with mode '{mode}'"):
+            sh.dataset.reload_from_omx_3d(opened, paths, workers=2)
+        # Nothing was written to the shared backing file.
+        assert (mapped["DIST"].values == 0).all()
+        assert not np.array_equal(expected, 0)
+    finally:
+        mapped.shm.release_shared_memory()
+        opened.shm.release_shared_memory()
+        del mapped, opened
+        gc.collect()
+        SharedMemDatasetAccessor.delete_shared_memory_files(key)
+
+
+def test_parallel_reload_rejects_variable_outside_shared_memory(monkeypatch, tmp_path):
+    """A variable replaced after sharing cannot be refilled by worker processes.
+
+    Workers write into the shared segment, so a reassigned variable would be
+    left unchanged while the reload reported success. A serial reload writes
+    through the caller's arrays and still works.
+    """
+    paths = _write_split_omx(tmp_path)
+    expected = sh.dataset.from_omx_3d(paths, time_periods=["AM", "PM"], load="eager")
+    shared = sh.dataset.from_omx_3d(
+        paths, time_periods=["AM", "PM"], load="shared", workers=1
+    )
+    monkeypatch.setattr(sh.dataset, "_omx_uses_processes", lambda: True)
+    try:
+        shared["DIST"] = shared["DIST"] * 0
+        with pytest.raises(ValueError, match="cannot update 'DIST'"):
+            sh.dataset.reload_from_omx_3d(shared, paths, workers=2)
+        sh.dataset.reload_from_omx_3d(shared, paths, workers=1)
+        xr.testing.assert_equal(shared, expected)
+    finally:
+        shared.shm.release_shared_memory()
+
+
 def test_from_omx_compressed_blosc():
     hdf5plugin = pytest.importorskip("hdf5plugin")
 

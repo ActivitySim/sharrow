@@ -1351,6 +1351,52 @@ def reload_from_omx_3d(
                 "parallel OMX reload requires a shared-memory-backed dataset "
                 "and path-backed source files"
             )
+        # Worker processes reattach with mode "r+" and write the backing file
+        # directly, so a memmap opened read-only ("r") or copy-on-write ("c")
+        # would have its file, and every other mapping of it, overwritten.
+        # Thread-based reloads write through the caller's own arrays instead.
+        if worker_count > 1 and _omx_uses_processes():
+            read_only_modes = sorted(
+                {
+                    memory_object.mode
+                    for memory_object in dataset.shm._shared_memory_objs_
+                    if isinstance(memory_object, np.memmap)
+                    and memory_object.mode not in {"r+", "w+"}
+                }
+            )
+            if read_only_modes:
+                raise ValueError(
+                    "parallel OMX reload requires a writable memmap, but this "
+                    f"dataset was opened with mode {read_only_modes[0]!r}; "
+                    "reopen it with mode='r+' or reload with workers=1"
+                )
+            # Workers write into the shared segment, not into the caller's
+            # arrays. A variable reassigned after the dataset was shared (for
+            # example ``ds["X"] = ds["X"] * 0``) no longer lives there, so a
+            # process reload would silently leave it unchanged.
+            shared_buffers = [
+                memory_object
+                if isinstance(memory_object, np.memmap)
+                else np.frombuffer(memory_object.buf, dtype=np.uint8)
+                for memory_object in dataset.shm._shared_memory_objs_
+            ]
+            target_names = sorted(
+                {
+                    variable_name
+                    for _, batch in active_batches
+                    for _, variable_name, _ in batch
+                }
+            )
+            for variable_name in target_names:
+                target = dataset[variable_name].data
+                if not isinstance(target, np.ndarray) or not any(
+                    np.may_share_memory(target, buffer) for buffer in shared_buffers
+                ):
+                    raise ValueError(
+                        f"parallel OMX reload cannot update {variable_name!r} "
+                        "because it is no longer stored in this dataset's shared "
+                        "memory; reload with workers=1"
+                    )
 
     started = time.time()
     load_batches = [
