@@ -274,3 +274,24 @@ def test_omx_to_zarr_rejects_reordered_coordinates(omx_file, tmp_path, coordinat
         np.testing.assert_array_equal(
             result.TIME.sel(time_period="AM"), matrices["TIME__AM"]
         )
+
+
+@pytest.mark.parametrize(
+    "matrix, lookups, chunks",
+    [
+        ("_taz", ["taz"], None),
+        ("DIST", ["taz", "TAZ"], None),
+        ("DIST", ["skims-chunk0"], 1),
+    ],
+)
+def test_split_omx_rejects_lookup_collisions(tmp_path, matrix, lookups, chunks):
+    """Separate lookup files must have unique names across all outputs."""
+    source = tmp_path / "_skims.omx"
+    with openmatrix.open_file(source, "w") as handle:
+        handle.create_matrix(matrix, obj=np.eye(3))
+        for name in lookups:
+            handle.create_mapping(name, [1, 2, 3])
+    destination = tmp_path / "split"
+    with pytest.raises(ValueError, match="lookup.*collide"):
+        split_omx(source, destination, n_chunks=chunks)
+    assert list(destination.iterdir()) == []

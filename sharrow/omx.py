@@ -71,6 +71,21 @@ def split_omx(source_file, dest_directory, global_lookups=False, n_chunks=None):
                         "filesystems; rename one or pass n_chunks"
                     )
 
+        if not global_lookups:
+            # Lookup files are opened with truncation. Reserve all filenames
+            # before writing, counting only chunks that receive a matrix.
+            reserved = {name.casefold() for name in chunk_names[: len(matrix_names)]}
+            lookup_paths = {}
+            for lookup_name in source["/lookup"]:
+                filename = f"_{lookup_name}.omx"
+                if filename.casefold() in reserved:
+                    raise ValueError(
+                        f"lookup {lookup_name!r} would collide with another "
+                        f"output file at {filename!r}"
+                    )
+                reserved.add(filename.casefold())
+                lookup_paths[lookup_name] = destination / filename
+
         output_paths = []
         initialized_outputs = set()
         for number, matrix_name in enumerate(matrix_names):
@@ -92,8 +107,7 @@ def split_omx(source_file, dest_directory, global_lookups=False, n_chunks=None):
                     for lookup_name in source["/lookup"]:
                         _copy_dataset(source["/lookup"], target["/lookup"], lookup_name)
         else:
-            for lookup_name in source["/lookup"]:
-                output_path = destination / f"_{lookup_name}.omx"
+            for lookup_name, output_path in lookup_paths.items():
                 logger.info(f"writing {output_path}")
                 with openmatrix.open_file(output_path, "w") as target:
                     _initialize_omx_file(source, target)
