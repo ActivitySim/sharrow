@@ -1,4 +1,5 @@
 import logging
+import os
 
 from .dataset import from_omx_3d
 
@@ -40,6 +41,24 @@ def omx_to_zarr(
             for dim, size in dataset.sizes.items()
         }
     )
+
+    # Appending into an existing array keeps that array's dtype, so a float32
+    # store from an earlier run would silently truncate float64 values. Raise
+    # instead of writing when an existing variable's stored dtype differs.
+    if isinstance(zarr_directory, (str, os.PathLike)) and os.path.exists(
+        zarr_directory
+    ):
+        import zarr
+
+        existing = zarr.open_group(zarr_directory, mode="r")
+        for name, variable in dataset.variables.items():
+            if name in existing and existing[name].dtype != variable.dtype:
+                raise ValueError(
+                    f"{name!r} already exists in {os.fspath(zarr_directory)!r} "
+                    f"with dtype {existing[name].dtype}, but the converted data "
+                    f"has dtype {variable.dtype}; write to a new directory or "
+                    "remove the existing store"
+                )
 
     logger.info(f"writing to {zarr_directory}")
     for name in dataset.data_vars:

@@ -222,3 +222,27 @@ def test_omx_to_zarr_precision_and_storage_chunks(tmp_path, precision):
     for name, chunks in [("DIST", [256, 256]), ("TIME", [256, 256, 1])]:
         metadata = json.loads((destination / name / ".zarray").read_text())
         assert metadata["chunks"] == chunks
+
+
+def test_omx_to_zarr_rejects_existing_dtype_mismatch(tmp_path):
+    """Rewriting a store must not silently keep an older, narrower dtype.
+
+    Appending into an existing Zarr array keeps that array's dtype, so a
+    float32 store from an earlier conversion would truncate float64 values.
+    """
+    source = tmp_path / "precise.omx"
+    destination = tmp_path / "precise.zarr"
+    values = np.full((3, 3), 1.0000000001, dtype="float64")
+    with openmatrix.open_file(source, "w") as handle:
+        handle.create_matrix("DIST", obj=values)
+        handle.create_matrix("TIME__AM", obj=values)
+
+    omx_to_zarr(source, destination, time_periods=["AM"], max_float_precision=32)
+    # A rerun with matching dtypes still appends into the existing store.
+    omx_to_zarr(source, destination, time_periods=["AM"], max_float_precision=32)
+
+    with pytest.raises(ValueError, match="dtype float32.*dtype float64"):
+        omx_to_zarr(source, destination, time_periods=["AM"])
+    with xr.open_zarr(destination) as result:
+        assert result.DIST.dtype == np.float32
+        assert result.TIME.dtype == np.float32
