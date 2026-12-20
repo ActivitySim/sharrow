@@ -1404,3 +1404,27 @@ def test_omx_stale_shape_metadata_is_rejected(tmp_path):
         handle.attrs["SHAPE"] = [4, 4]
     with pytest.raises(ValueError, match=r"expected \(4, 4\).*SHAPE metadata"):
         sh.dataset.from_omx_3d(path, time_periods=["AM"], indexes="taz")
+
+
+def test_parallel_reload_rejects_changed_layout(monkeypatch, tmp_path):
+    """A transposed view shares the buffer but workers would write untransposed."""
+    paths = _write_split_omx(tmp_path)
+    shared = sh.dataset.from_omx_3d(
+        paths,
+        time_periods=["AM", "PM"],
+        load="memmap",
+        memory_path=tmp_path / "skims",
+        workers=1,
+    )
+    monkeypatch.setattr(sh.dataset, "_omx_uses_processes", lambda: True)
+    try:
+        expected = shared["DIST"].values.copy()
+        shared["DIST"].data = shared["DIST"].data.T
+        shared["DIST"].data.fill(0)
+        with pytest.raises(ValueError, match="cannot update 'DIST'"):
+            sh.dataset.reload_from_omx_3d(shared, paths, workers=2)
+        assert not shared["DIST"].values.any()
+        sh.dataset.reload_from_omx_3d(shared, paths, workers=1)
+        np.testing.assert_array_equal(shared["DIST"], expected)
+    finally:
+        shared.shm.release_shared_memory()

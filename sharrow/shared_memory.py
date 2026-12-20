@@ -602,6 +602,7 @@ class SharedMemDatasetAccessor:
 
         content = {}
 
+        layouts = {}
         for _n, w in enumerate(shr_list):
             if _n == 0:
                 continue
@@ -660,10 +661,19 @@ class SharedMemDatasetAccessor:
                     buffer=buffer[position : position + nbytes],
                     strides=strides,
                 )
+                # Capture the original offset (via this mapping's address) and
+                # layout without retaining any additional views of the buffer.
+                layouts[name] = (
+                    mem_arr.ctypes.data,
+                    mem_arr.shape,
+                    mem_arr.strides,
+                    mem_arr.dtype,
+                )
             content[name] = DataArray(mem_arr, **t)
 
         obj = cls._parent_class(content)
         obj.attrs = pickle.loads(shr_list[0])
+        obj.shm._shared_layouts = layouts
         obj.shm._shared_memory_key_ = key
         obj.shm._shared_memory_owned_ = own_data
         obj.shm._shared_memory_objs_ = _shared_memory_objs_

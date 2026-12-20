@@ -1374,12 +1374,8 @@ def reload_from_omx_3d(
             # arrays. A variable reassigned after the dataset was shared (for
             # example ``ds["X"] = ds["X"] * 0``) no longer lives there, so a
             # process reload would silently leave it unchanged.
-            shared_buffers = [
-                memory_object
-                if isinstance(memory_object, np.memmap)
-                else np.frombuffer(memory_object.buf, dtype=np.uint8)
-                for memory_object in dataset.shm._shared_memory_objs_
-            ]
+            # A transpose or a view into another variable can still overlap
+            # the segment. Require the exact layout workers reconstruct.
             target_names = sorted(
                 {
                     variable_name
@@ -1389,13 +1385,16 @@ def reload_from_omx_3d(
             )
             for variable_name in target_names:
                 target = dataset[variable_name].data
-                if not isinstance(target, np.ndarray) or not any(
-                    np.may_share_memory(target, buffer) for buffer in shared_buffers
+                if (
+                    not isinstance(target, np.ndarray)
+                    or not target.flags.writeable
+                    or (target.ctypes.data, target.shape, target.strides, target.dtype)
+                    != dataset.shm._shared_layouts.get(variable_name)
                 ):
                     raise ValueError(
                         f"parallel OMX reload cannot update {variable_name!r} "
-                        "because it is no longer stored in this dataset's shared "
-                        "memory; reload with workers=1"
+                        "because it lacks the original writable shared-memory "
+                        "layout; reload with workers=1"
                     )
 
     started = time.time()
