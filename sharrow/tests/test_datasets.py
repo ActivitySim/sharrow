@@ -712,6 +712,43 @@ def test_from_omx_3d_memmap_failure_releases_before_delete(monkeypatch, tmp_path
     assert not Path(f"{backing}.meta.pkl").exists()
 
 
+@pytest.mark.parametrize("load", ["memmap", "shared"])
+def test_from_omx_3d_interrupted_load_cleans_up(monkeypatch, tmp_path, load):
+    """Ctrl-C during a load must not leave storage that looks complete.
+
+    The memmap metadata is written before matrices are read, so an
+    interrupted load that kept its files could later be reopened as a full
+    dataset of zeros. Shared segments would stay allocated until exit.
+    """
+    from multiprocessing.shared_memory import SharedMemory
+
+    from sharrow.shared_memory import _hexhash
+
+    source = tmp_path / "skims.omx"
+    backing = tmp_path / "skims-memory.dat"
+    _write_compressed_omx(source, _random_matrices())
+
+    def interrupt(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(sh.dataset, "_load_omx_batches", interrupt)
+    token = "interrupted-" + secrets.token_hex(5)
+    options = (
+        {"memory_path": backing} if load == "memmap" else {"shared_memory_key": token}
+    )
+    with pytest.raises(KeyboardInterrupt):
+        sh.dataset.from_omx_3d(
+            source, time_periods=["EA", "AM", "PM"], load=load, **options
+        )
+
+    if load == "memmap":
+        assert not backing.exists()
+        assert not Path(f"{backing}.meta.pkl").exists()
+    else:
+        with pytest.raises(FileNotFoundError):
+            SharedMemory(name=_hexhash(f"sharrow__{token}"))
+
+
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     [

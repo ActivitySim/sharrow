@@ -1256,7 +1256,10 @@ def from_omx_3d(
                 time.time() - started,
             )
             return result
-        except Exception:
+        except BaseException:
+            # Include KeyboardInterrupt: an interrupted load would otherwise
+            # leave a partial memmap whose metadata makes it look complete,
+            # or keep a shared segment allocated until the process exits.
             if load == "shared":
                 result.shm.release_shared_memory()
             else:
