@@ -9,8 +9,8 @@ result plus a small, bounded number of in-flight chunks.
 
 If a dataset uses a filter this module does not know how to invert, reading
 transparently falls back to h5py, which will use the registered HDF5 filter
-plugins instead. Standard gzip/shuffle OMX data needs no optional plugin;
-install ``sharrow[hdf5-plugins]`` for Blosc and other HDF5 filter families.
+plugins instead. Standard gzip/shuffle OMX data works even when the
+compression libraries are unavailable.
 
 This module is adapted from the ``omx_fast_reader`` module of the `wring
 <https://github.com/driftlesslabs/wring>`_ project.
@@ -29,11 +29,12 @@ import numpy as np
 
 try:
     import blosc2
-except ImportError:  # Blosc-compressed OMX files require the optional extra.
+except ImportError:
+    # Let h5py try registered filters if direct decoding is unavailable.
     blosc2 = None
 
 try:
-    # Optional plugins let h5py handle filters outside the native fast path.
+    # Importing hdf5plugin registers additional filters with h5py.
     import hdf5plugin  # noqa: F401
 except ImportError:  # Standard gzip/shuffle OMX files do not need plugins.
     hdf5plugin = None
@@ -158,7 +159,7 @@ def _decode_blosc2_cframe(data: bytes):
         The decompressed payload.
     """
     if blosc2 is None:
-        raise ImportError("Blosc-compressed OMX data requires sharrow[hdf5-plugins]")
+        raise ImportError("Install blosc2 to decode Blosc2-compressed OMX chunks")
     try:
         return blosc2.ndarray_from_cframe(data)[:]
     except (RuntimeError, ValueError):
@@ -283,11 +284,28 @@ def _write_chunk(
 
 def _fallback_read(dset: h5py.Dataset, out: np.ndarray) -> None:
     """Read `dset` into `out` using h5py's ordinary (serial) read path."""
-    if out.flags.c_contiguous:
-        # HDF5 converts to the destination dtype during a direct read.
-        dset.read_direct(out)
-    else:
-        out[...] = dset.astype(out.dtype)[()]
+    try:
+        if out.flags.c_contiguous:
+            # HDF5 converts to the destination dtype during a direct read.
+            dset.read_direct(out)
+        else:
+            out[...] = dset.astype(out.dtype)[()]
+    except OSError as err:
+        # Individual chunks can skip filters. Only diagnose missing plugins
+        # after HDF5 actually fails to read the dataset.
+        missing = [
+            str(fid)
+            for fid, _ in _read_filter_pipeline(dset)
+            if not h5py.h5z.filter_avail(fid)
+        ]
+        if not missing:
+            raise
+        raise OSError(
+            f"Cannot read {dset.name} in {dset.file.filename}. "
+            f"HDF5 compression filters unavailable: {', '.join(missing)}. "
+            "Check that hdf5plugin is installed in this Python environment. "
+            "If the filter is unsupported, request a gzip-compressed OMX file."
+        ) from err
 
 
 def _write_chunk_and_release(

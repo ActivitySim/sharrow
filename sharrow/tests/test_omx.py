@@ -47,8 +47,8 @@ def test_split_omx_with_global_lookups(omx_file, tmp_path):
     assert matrix_names == set(matrices)
 
 
-def test_gzip_omx_load_without_optional_filter_packages(omx_file):
-    """The base installation reads standard HDF5 filters without plugins."""
+def test_gzip_omx_load_without_filter_packages(omx_file):
+    """Standard HDF5 filters still work if compression imports fail."""
     source_path, _ = omx_file
     code = """
 import builtins
@@ -57,13 +57,13 @@ import sys
 real_import = builtins.__import__
 
 
-def import_without_optional_filters(name, *args, **kwargs):
+def import_without_filters(name, *args, **kwargs):
     if name.split('.', 1)[0] in {'blosc2', 'hdf5plugin'}:
-        raise ImportError(f'blocked optional dependency: {name}')
+        raise ImportError(f'blocked compression dependency: {name}')
     return real_import(name, *args, **kwargs)
 
 
-builtins.__import__ = import_without_optional_filters
+builtins.__import__ = import_without_filters
 import sharrow as sh
 from sharrow import omx_reader
 
@@ -80,6 +80,27 @@ assert dataset['TIME'].shape == (3, 3, 2)
         capture_output=True,
         text=True,
     )
+
+
+def test_missing_omx_filter_diagnostic(omx_file, monkeypatch):
+    """Explain unavailable filters while preserving unrelated HDF5 errors."""
+    from sharrow import omx_reader
+
+    def fail_read(self, out):
+        raise OSError("HDF5 read failed")
+
+    monkeypatch.setattr(h5py.Dataset, "read_direct", fail_read)
+    monkeypatch.setattr(omx_reader, "_read_filter_pipeline", lambda ds: [(32026, ())])
+    source_path, _ = omx_file
+    with h5py.File(source_path) as handle:
+        matrix = handle["/data/DIST"]
+        out = np.empty(matrix.shape)
+        monkeypatch.setattr(h5py.h5z, "filter_avail", lambda fid: False)
+        with pytest.raises(OSError, match=r"/data/DIST.*skims.omx.*32026.*hdf5plugin"):
+            omx_reader._fallback_read(matrix, out)
+        monkeypatch.setattr(h5py.h5z, "filter_avail", lambda fid: True)
+        with pytest.raises(OSError, match="^HDF5 read failed$"):
+            omx_reader._fallback_read(matrix, out)
 
 
 def test_split_omx_with_separate_lookups(omx_file, tmp_path):

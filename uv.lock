@@ -2310,9 +2310,11 @@ wheels = [
 name = "sharrow"
 source = { editable = "." }
 dependencies = [
+    { name = "blosc2" },
     { name = "dask" },
     { name = "filelock" },
     { name = "h5py" },
+    { name = "hdf5plugin", marker = "platform_machine != 'ARM64' or sys_platform != 'win32'" },
     { name = "networkx", version = "3.6.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "networkx", version = "3.7", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "numba" },
@@ -2325,16 +2327,8 @@ dependencies = [
     { name = "xarray" },
 ]
 
-[package.optional-dependencies]
-hdf5-plugins = [
-    { name = "blosc2", marker = "platform_machine != 'ARM64' or sys_platform != 'win32'" },
-    { name = "hdf5plugin", marker = "platform_machine != 'ARM64' or sys_platform != 'win32'" },
-]
-
 [package.dev-dependencies]
 dev = [
-    { name = "blosc2", marker = "platform_machine != 'ARM64' or sys_platform != 'win32'" },
-    { name = "hdf5plugin", marker = "platform_machine != 'ARM64' or sys_platform != 'win32'" },
     { name = "ipykernel" },
     { name = "nbmake" },
     { name = "pytest" },
@@ -2348,11 +2342,11 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "blosc2", marker = "(platform_machine != 'ARM64' and extra == 'hdf5-plugins') or (sys_platform != 'win32' and extra == 'hdf5-plugins')" },
+    { name = "blosc2" },
     { name = "dask" },
     { name = "filelock" },
     { name = "h5py" },
-    { name = "hdf5plugin", marker = "(platform_machine != 'ARM64' and extra == 'hdf5-plugins') or (sys_platform != 'win32' and extra == 'hdf5-plugins')" },
+    { name = "hdf5plugin", marker = "platform_machine != 'ARM64' or sys_platform != 'win32'" },
     { name = "networkx" },
     { name = "numba", specifier = ">=0.57" },
     { name = "numexpr" },
@@ -2362,12 +2356,9 @@ requires-dist = [
     { name = "pyarrow" },
     { name = "xarray", specifier = ">=2025.3.1" },
 ]
-provides-extras = ["hdf5-plugins"]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "blosc2", marker = "platform_machine != 'ARM64' or sys_platform != 'win32'" },
-    { name = "hdf5plugin", marker = "platform_machine != 'ARM64' or sys_platform != 'win32'" },
     { name = "ipykernel", specifier = ">=6.31.0" },
     { name = "nbmake", specifier = ">=1.5.5" },
     { name = "pytest", specifier = ">=8.4.2" },

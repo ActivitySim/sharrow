@@ -233,7 +233,6 @@ jobs:
           # pandera<0.35: ActivitySim's school_escorting uses np.NaN, which
           # only resolves under numpy 2 because pandera <0.35 patched it back
           # into numpy on import. Drop the cap once ActivitySim uses np.nan.
-          # MTC's Blosc2-compressed OMX skims require the HDF5 plugins.
           uv pip install "black==22.12.0" "coveralls>=4" \
                          "cytoolz==0.12.2" "dask>=2026" "isort>=5.12.0" \
                          "multimethod<2.0" "nbmake>=1.4.6" "numba>=0.57" \
@@ -244,7 +243,7 @@ jobs:
                          "pyyaml>=6" "requests>=2.28" "ruff" "scikit-learn>=1.2" \
                          "simwrapper>1.7" "sparse" "xarray>=2025" \
                          "zstandard" \
-                         "./sharrow[hdf5-plugins]" ./activitysim
+                         ./sharrow ./activitysim
 
       - name: UV checkup
         run: |

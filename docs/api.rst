@@ -102,14 +102,15 @@ bounded parallel chunk decoder operates directly on their HDF5 datasets,
 including direct reads into shared memory and dtype conversion during decoding.
 Caller-owned handles remain open.
 
-Standard gzip/shuffle OMX files work with Sharrow's base installation. Files
-that use Blosc, Zstandard, or other optional HDF5 filters may require the
-additional filter packages::
+Install Sharrow with support for compressed OMX files, including the MTC
+example skims, using the usual command::
 
-    pip install "sharrow[hdf5-plugins]"
+    pip install sharrow
 
-These third-party filter packages do not currently publish Windows ARM64
-wheels, so Windows on ARM uses the standard HDF5 filters supported by h5py.
+Sharrow installs ``blosc2`` for parallel decoding and ``hdf5plugin`` for
+additional HDF5 filters. On native Windows ARM64, ``hdf5plugin`` has no
+wheel and is omitted. Sharrow can still decode Blosc and Blosc2 chunks
+directly, but files requiring other plugins may need conversion to gzip.
 
 All selected OMX matrices must match the shape declared or inferred from the
 first source file. Inconsistent matrices now raise an error during construction,
