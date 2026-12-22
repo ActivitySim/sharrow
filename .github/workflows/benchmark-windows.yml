@@ -1,0 +1,75 @@
+name: Windows MTC OMX benchmark
+
+on:
+  pull_request:
+    paths:
+      - benchmarks/benchmark_mtc.py
+      - .github/workflows/benchmark-windows.yml
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: Sharrow release tag or OWNER/REPO@SHA
+        default: v2.16.2
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: Paired Windows comparison ${{ matrix.trial }}
+    runs-on: windows-2022
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        trial: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@18d369b23da25a81e9458561248e1aafff6a70fa # v10.3.1
+        with:
+          version: "0.13.4"
+          python-version: "3.12"
+          enable-cache: false
+      # Keep both stacks on this VM. The old lazy loader can exceed 16 GB.
+      - name: Compare full-scale shared-memory reloads
+        env:
+          BASELINE: ${{ inputs.baseline || 'v2.16.2' }}
+          CANDIDATE_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          SHARROW_BENCHMARK_CACHE: ${{ runner.temp }}\mtc
+        run: |
+          uv run --no-project --script benchmarks/benchmark_mtc.py --release "$env:BASELINE" --development "$env:CANDIDATE_REPO@$env:CANDIDATE_SHA" --strategies shared --warmups 2 --repetitions 7
+      - name: Publish paired results
+        run: |
+          $r = Get-Content mtc-sharrow-benchmark.json -Raw | ConvertFrom-Json
+          $cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
+          if ($r.summaries.Count -ne 2 -or $r.comparisons.Count -ne 1) {
+            throw "Both shared-memory measurements are required"
+          }
+          $lines = @(
+            "### MTC shared-memory reload on Windows"
+            "$cpu, $($r.system.logical_cpu_count) logical CPUs, $([math]::Round($r.system.total_memory_bytes / 1GB, 1)) GiB, $($r.system.platform)"
+            ""
+            "| Stack | Sharrow commit | OpenMatrix | Median s | Min s | Max s | Median peak RSS GiB |"
+            "|---|---|---|---:|---:|---:|---:|"
+          )
+          foreach ($s in $r.summaries) {
+            $probe = $r.environment_probes.($s.source_kind)
+            $lines += "| {0} | {1} | {2} | {3:N3} | {4:N3} | {5:N3} | {6:N2} |" -f $s.source_kind, $s.source_revision, $probe.openmatrix_version, $s.median_elapsed_seconds, $s.min_elapsed_seconds, $s.max_elapsed_seconds, ($s.median_peak_rss_bytes / 1GB)
+          }
+          $ratio = $r.comparisons[0].development_speedup
+          $lines += ""
+          $lines += "Baseline time / candidate time = {0:N2}x. Two warmups and seven measured runs per stack." -f $ratio
+          $lines | Tee-Object -FilePath result.md | Add-Content $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mtc-windows-${{ matrix.trial }}
+          path: |
+            mtc-sharrow-benchmark.json
+            result.md

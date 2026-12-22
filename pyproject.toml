@@ -15,7 +15,9 @@ dependencies = [
     "pyarrow",
     "h5py",
     "blosc2",
-    "hdf5plugin",
+    # hdf5plugin does not distribute native Windows ARM64 wheels.
+    "hdf5plugin; platform_system != 'Windows' or platform_machine != 'ARM64'",
+    "openmatrix>=0.4.0",
     "xarray >= 2025.3.1",
     "numba >= 0.57",
     "numexpr",
@@ -93,7 +95,6 @@ testpaths = [
 dev = [
     "ipykernel>=6.31.0",
     "nbmake>=1.5.5",
-    "openmatrix>=0.3.5.0",
     "pytest>=8.4.2",
     "pytest-regressions>=2.8.3",
     "scipy>=1.13.1",
