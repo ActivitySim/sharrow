@@ -47,6 +47,34 @@ def test_split_omx_with_global_lookups(omx_file, tmp_path):
     assert matrix_names == set(matrices)
 
 
+@pytest.mark.parametrize("reader", ["ndarray_from_cframe", "schunk_from_cframe"])
+def test_blosc2_frame_uses_one_decoder_thread(monkeypatch, reader):
+    """Limit nested parallelism without changing other Blosc2 users' settings."""
+    from sharrow import omx_reader
+
+    blosc2 = pytest.importorskip("blosc2")
+    values = np.arange(1024, dtype=np.float32).reshape(32, 32)
+    if reader == "ndarray_from_cframe":
+        data = blosc2.asarray(values).to_cframe()
+    else:
+        data = blosc2.SChunk(data=values.ravel()).to_cframe()
+
+    previous = blosc2.set_nthreads(16)
+    try:
+        # Keep the actual frame available to inspect its local decoder settings.
+        frame = getattr(blosc2, reader)(data)
+        monkeypatch.setattr(blosc2, reader, lambda payload: frame)
+        decoded = omx_reader._decode_blosc2_cframe(data)
+        assert bytes(decoded) == values.tobytes()
+        assert blosc2.nthreads == 16
+        params = getattr(frame, "schunk", frame).dparams
+        assert (
+            params["nthreads"] if isinstance(params, dict) else params.nthreads
+        ) == 1
+    finally:
+        blosc2.set_nthreads(previous)
+
+
 def test_gzip_omx_load_without_filter_packages(omx_file):
     """Standard HDF5 filters still work if compression imports fail."""
     source_path, _ = omx_file

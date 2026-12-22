@@ -141,6 +141,13 @@ def _pipeline_is_supported(pipeline: Sequence) -> bool:
     return all(filter_id in SUPPORTED_FILTERS for filter_id, _ in pipeline)
 
 
+def _limit_blosc2_threads(schunk):
+    """Sharrow parallelizes chunks, so avoid nested threads within each frame."""
+    # Use the frame's parameter type (dict in older Blosc2, DParams in newer
+    # versions) without changing the process-wide settings of other callers.
+    schunk.dparams = type(schunk.dparams)(nthreads=1)
+
+
 def _decode_blosc2_cframe(data: bytes):
     """Decode a chunk written by the Blosc2 HDF5 filter.
 
@@ -161,11 +168,15 @@ def _decode_blosc2_cframe(data: bytes):
     if blosc2 is None:
         raise ImportError("Install blosc2 to decode Blosc2-compressed OMX chunks")
     try:
-        return blosc2.ndarray_from_cframe(data)[:]
+        arr = blosc2.ndarray_from_cframe(data)
+        _limit_blosc2_threads(arr.schunk)
+        return arr[:]
     except (RuntimeError, ValueError):
         pass
     try:
-        return blosc2.schunk_from_cframe(data)[:]
+        schunk = blosc2.schunk_from_cframe(data)
+        _limit_blosc2_threads(schunk)
+        return schunk[:]
     except (RuntimeError, ValueError):
         pass
     return blosc2.decompress(data)
