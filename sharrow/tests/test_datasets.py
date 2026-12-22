@@ -111,6 +111,27 @@ def test_load_with_ignore():
     assert "DRV_COM_WLK_FAR" not in skims2.variables
 
 
+@pytest.mark.parametrize("configured, expected", [(2, 2), (None, 3)])
+def test_shared_load_worker_count(monkeypatch, configured, expected):
+    """The private store pool should follow Dask's threaded scheduler settings."""
+    import dask
+
+    monkeypatch.setattr(dask.system, "CPU_COUNT", 3)
+    compute = dask.compute
+    worker_counts = []
+
+    def record_pool(*args, **kwargs):
+        worker_counts.append(kwargs["pool"]._max_workers)
+        return compute(*args, **kwargs)
+
+    monkeypatch.setattr(dask, "compute", record_pool)
+    dataset = xr.Dataset()
+    dataset.shm.tasks = [dask.delayed(sum)([1, 2])]
+    with dask.config.set(num_workers=configured):
+        dataset.shm.run_tasks()
+    assert worker_counts == [expected]
+
+
 def test_deferred_load_to_shared_memory():
     """
     Test of deferred loading of data into shared memory.

@@ -540,7 +540,9 @@ class SharedMemDatasetAccessor:
             # other store tasks may still be writing into the shared buffer.
             # A private pool lets us wait for those writes to stop before the
             # caller's failure cleanup unmaps the buffer.
-            pool = concurrent.futures.ThreadPoolExecutor()
+            # Supplying a pool bypasses Dask's usual worker-count selection.
+            num_workers = dask.config.get("num_workers", None) or dask.system.CPU_COUNT
+            pool = concurrent.futures.ThreadPoolExecutor(max_workers=num_workers)
             try:
                 dask.compute(tasks, scheduler=dask_scheduler, pool=pool)
             finally:
